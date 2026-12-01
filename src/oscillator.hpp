@@ -1,6 +1,6 @@
 #pragma once
 
-enum Waveform { Sine, Triangle, Sawtooth, Square };
+enum Waveform { Sine, Triangle, Sawtooth, Pulse };
 
 class Oscillator {
   private:
@@ -9,6 +9,7 @@ class Oscillator {
     int octave;
     int semitone;
     float detune;
+    float pulseWidth;
     float level;
 
   public:
@@ -19,6 +20,7 @@ class Oscillator {
     void setSemitone(int semitone);
     void setDetune(float detune);
     void setLevel(float level);
+    void setPulseWidth(float pulse_width);
     float getFrequency() const;
     void setFrequency(float frequency);
     void setPitch(float baseFrequency);

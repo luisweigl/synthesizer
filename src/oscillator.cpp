@@ -2,7 +2,8 @@
 #include "waves.hpp"
 #include <cmath>
 
-Oscillator::Oscillator() : waveform(Waveform::Sine), octave(0), semitone(0), detune(0), level(0) {}
+Oscillator::Oscillator()
+    : waveform(Waveform::Sine), octave(0), semitone(0), detune(0), level(0), pulseWidth(0.5f) {}
 
 void Oscillator::setWaveform(Waveform waveform) { this->waveform = waveform; }
 
@@ -13,6 +14,8 @@ void Oscillator::setSemitone(int semitone) { this->semitone = semitone; }
 void Oscillator::setDetune(float detune) { this->detune = detune; }
 
 void Oscillator::setLevel(float level) { this->level = level; }
+
+void Oscillator::setPulseWidth(float pulseWidth) { this->pulseWidth = pulseWidth; }
 
 float Oscillator::getFrequency() const { return frequency; }
 
@@ -32,8 +35,8 @@ float Oscillator::getSample(float phase) const {
     case Waveform::Sawtooth:
         return saw_wave(level, phase);
         break;
-    case Waveform::Square:
-        return square_wave(level, phase);
+    case Waveform::Pulse:
+        return pulse_wave(level, phase, pulseWidth);
         break;
     case Waveform::Triangle:
         return triangle_wave(level, phase);

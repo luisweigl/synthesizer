@@ -14,6 +14,8 @@ class LFO {
 
   public:
     LFO(float sampleRate);
+    void setTarget(LFOTarget target);
+    LFOTarget getTarget() const;
     void setRate(float rate);
     void setDepth(float depth);
     void setWave(Waveform waveform);

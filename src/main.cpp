@@ -3,6 +3,7 @@
 #include "SPSCQueue.h"
 #include "filter.hpp"
 #include "lfo.hpp"
+#include "midi.hpp"
 #include "oscillator.hpp"
 #include "voice.hpp"
 #include "waves.hpp"
@@ -19,19 +20,7 @@
 #define VOICES 8
 #define OSCILLATORS 2
 
-enum MidiEventType { NoteOn, NoteOff, ControlChange };
-
-struct MidiEvent {
-    MidiEventType type;
-
-    // NoteOn or NoteOff
-    int note = 0;
-    int velocity = 0;
-
-    // ControlChange
-    int controller = 0;
-    int value = 0;
-};
+constexpr std::array<float, OSCILLATORS> BASE_DETUNE = {0.0f, 7.0f};
 
 struct State {
     rigtorp::SPSCQueue<MidiEvent> *midiQueue;
@@ -123,6 +112,7 @@ int audioCallback(void *outputBuffer, void *inputBuffer, unsigned int nBufferFra
     auto oscillators = state->oscillators;
     auto envelope = state->envelope;
     auto filter = state->filter;
+    auto lfo = state->lfo;
 
     if (status)
         std::cout << "Stream underflow detected!" << std::endl;
@@ -150,22 +140,22 @@ int audioCallback(void *outputBuffer, void *inputBuffer, unsigned int nBufferFra
             const float normalized = std::clamp(event.value, 0, 127) / 127.0f;
             switch (event.controller) {
             case 14:
-                // Exponential sweep gives the low frequencies more knob travel.
-                filter->setCutoff(20.0f * std::pow(1000.0f, normalized));
+                // LFO rate: 0.1 to 20 Hz, with more travel at slow rates.
+                lfo->setRate(0.1f * std::pow(200.0f, normalized));
                 break;
             case 15:
-                filter->setResonance(normalized);
+                // Pitch depth: +/-0 to 100 cents (one semitone).
+                lfo->setDepth(0.5 * normalized);
                 break;
-            case 16: {
-                // Oscillator 1 stays in tune; oscillator 2 moves +/-25 cents.
-                const int value = std::clamp(event.value, 0, 127);
-                const float detune =
-                    value <= 64 ? (value - 64) * (25.0f / 64.0f) : (value - 64) * (25.0f / 63.0f);
-                (*oscillators)[1].setDetune(detune);
+            case 16:
+                // Four equal knob ranges: sine, triangle, sawtooth, square.
+                lfo->setWave(static_cast<Waveform>(std::clamp(event.value, 0, 127) / 32));
                 break;
-            }
             case 17:
-                envelope->setRelease(0.01f * std::pow(300.0f, normalized));
+                // for (Oscillator &osc : *oscillators) {
+                //     osc.setPulseWidth(0.01f + 0.98f * normalized);
+                // }
+                //  envelope->setRelease(0.01f * std::pow(300.0f, normalized));
                 break;
             }
         }
@@ -175,6 +165,17 @@ int audioCallback(void *outputBuffer, void *inputBuffer, unsigned int nBufferFra
 
     for (unsigned int i = 0; i < nBufferFrames; i++) {
         float sample = 0.0;
+
+        // Advance once per audio frame so every voice shares the same vibrato.
+        lfo->process();
+        const float pitchModulation = lfo->getTarget() == Pitch ? lfo->getValue() : 0.0f;
+
+        const float pwm = lfo->getTarget() == PWM ? lfo->getValue() : 0.0f;
+
+        for (std::size_t j = 0; j < oscillators->size(); ++j) {
+            (*oscillators)[j].setDetune(BASE_DETUNE[j] + pitchModulation);
+            (*oscillators)[j].setPulseWidth(0.5f + pwm);
+        }
 
         for (Voice &voice : *voices) {
 
@@ -246,12 +247,18 @@ int main(int, char **) {
 
     for (Oscillator &oscillator : oscillators) {
         oscillator.setLevel(0.2f);
-        oscillator.setWaveform(Sawtooth);
+        oscillator.setWaveform(Pulse);
     }
-    oscillators[1].setDetune(7.0f);
+    for (std::size_t i = 0; i < oscillators.size(); ++i) {
+        oscillators[i].setDetune(BASE_DETUNE[i]);
+    }
 
     Filter filter(SAMPLE_RATE);
     LFO lfo(SAMPLE_RATE);
+    lfo.setRate(5.0f);
+    lfo.setDepth(0.0f);
+    lfo.setWave(Sine);
+    lfo.setTarget(PWM);
 
     std::array<Voice, VOICES> voices{};
 
