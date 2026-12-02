@@ -1,7 +1,18 @@
 #include "synth.hpp"
+#include <algorithm>
 
 Synthesizer::Synthesizer(float sampleRate)
-    : midiQueue(QUEUE), filter(sampleRate), lfo(sampleRate), level(0.5f) {}
+    : midiQueue(QUEUE), filter(sampleRate), lfo(sampleRate), level(0.5f) {
+    envelope.setRelease(0.3f);
+    for (Oscillator &oscillator : oscillators) {
+        oscillator.setLevel(0.2f);
+        oscillator.setWaveform(Pulse);
+    }
+    lfo.setRate(5.0f);
+    lfo.setDepth(0.0f);
+    lfo.setWave(Sine);
+    lfo.setTarget(PWM);
+}
 
 void Synthesizer::noteOn(int note, int velocity) {
     for (Voice &voice : voices) {
@@ -32,7 +43,7 @@ float Synthesizer::getSample() {
     const float pwm = lfo.getTarget() == PWM ? lfo.getValue() : 0.0f;
 
     for (std::size_t j = 0; j < oscillators.size(); ++j) {
-        oscillators[j].setDetune(pitchModulation);
+        oscillators[j].setDetune(baseDetune[j] + pitchModulation);
         oscillators[j].setPulseWidth(0.5f + pwm);
     }
 
@@ -47,3 +58,31 @@ float Synthesizer::getSample() {
 
     return sample;
 }
+
+void Synthesizer::setWaveform(OscillatorId osc, Waveform waveform) {
+    oscillators[osc].setWaveform(waveform);
+}
+void Synthesizer::setOctave(OscillatorId osc, int octave) { oscillators[osc].setOctave(octave); }
+void Synthesizer::setDetune(OscillatorId osc, float cents) {
+    baseDetune[osc] = cents;
+    oscillators[osc].setDetune(cents);
+}
+void Synthesizer::setPulseWidth(OscillatorId osc, float width) {
+    oscillators[osc].setPulseWidth(width);
+}
+void Synthesizer::setOscillatorLevel(OscillatorId osc, float level) {
+    oscillators[osc].setLevel(level);
+}
+
+// Filter
+void Synthesizer::setCutoff(float frequency) { filter.setCutoff(frequency); }
+void Synthesizer::setResonance(float resonance) { filter.setResonance(resonance); }
+
+// Envelope
+void Synthesizer::setAttack(float seconds) { envelope.setAttack(seconds); }
+void Synthesizer::setDecay(float seconds) { envelope.setDecay(seconds); }
+void Synthesizer::setSustain(float level) { envelope.setSustain(level); }
+void Synthesizer::setRelease(float seconds) { envelope.setRelease(seconds); }
+
+// Global
+void Synthesizer::setMasterVolume(float volume) { level = volume; }

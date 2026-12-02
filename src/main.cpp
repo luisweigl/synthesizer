@@ -1,35 +1,20 @@
 #include "RtAudio.h"
 #include "RtMidi.h"
 #include "SPSCQueue.h"
-#include "filter.hpp"
-#include "lfo.hpp"
-#include "midi.hpp"
-#include "oscillator.hpp"
-#include "voice.hpp"
-#include "waves.hpp"
+#include "synth.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
-#include <queue>
 #include <vector>
 
-#define TUNING 440.0
 #define SAMPLE_RATE 48000
 #define BUFFER_FRAMES 256
-#define VOICES 8
-#define OSCILLATORS 2
-
-constexpr std::array<float, OSCILLATORS> BASE_DETUNE = {0.0f, 7.0f};
 
 struct State {
     rigtorp::SPSCQueue<MidiEvent> *midiQueue;
-    std::array<Voice, VOICES> *voices;
-    std::array<Oscillator, OSCILLATORS> *oscillators;
-    Envelope *envelope;
-    Filter *filter;
-    LFO *lfo;
-    float amplitude;
+    Synthesizer *synth;
 };
 
 void cleanup(RtAudio &audio) {
@@ -108,11 +93,7 @@ int audioCallback(void *outputBuffer, void *inputBuffer, unsigned int nBufferFra
     State *state = static_cast<State *>(userData);
 
     auto midiQueue = state->midiQueue;
-    auto voices = state->voices;
-    auto oscillators = state->oscillators;
-    auto envelope = state->envelope;
-    auto filter = state->filter;
-    auto lfo = state->lfo;
+    auto synth = state->synth;
 
     if (status)
         std::cout << "Stream underflow detected!" << std::endl;
@@ -122,40 +103,27 @@ int audioCallback(void *outputBuffer, void *inputBuffer, unsigned int nBufferFra
         MidiEvent &event = *midiQueue->front();
 
         if (event.type == NoteOn) {
-            for (Voice &voice : *voices) {
-                if (voice.getState() == Disabled) {
-                    voice.noteOn(event.note);
-                    break;
-                }
-            }
+            synth->noteOn(event.note, event.velocity);
         } else if (event.type == NoteOff) {
-            for (Voice &voice : *voices) {
-                if (voice.getState() != Disabled && voice.getState() != Release &&
-                    voice.getNote() == event.note) {
-                    voice.noteOff();
-                    break;
-                }
-            }
+            synth->noteOff(event.note);
         } else if (event.type == ControlChange) {
             const float normalized = std::clamp(event.value, 0, 127) / 127.0f;
             switch (event.controller) {
             case 14:
-                // LFO rate: 0.1 to 20 Hz, with more travel at slow rates.
-                lfo->setRate(0.1f * std::pow(200.0f, normalized));
+                // Cutoff: 20 Hz to 20 kHz, logarithmic.
+                synth->setCutoff(20.0f * std::pow(1000.0f, normalized));
                 break;
             case 15:
-                // Pitch depth: +/-0 to 100 cents (one semitone).
-                lfo->setDepth(0.5 * normalized);
+                // Resonance: 0 to 1.
+                synth->setResonance(normalized);
                 break;
             case 16:
-                // Four equal knob ranges: sine, triangle, sawtooth, square.
-                lfo->setWave(static_cast<Waveform>(std::clamp(event.value, 0, 127) / 32));
+                // Detune oscillator 2 relative to oscillator 1: 0 to 50 cents.
+                synth->setDetune(OSC2, 50.0f * normalized);
                 break;
             case 17:
-                // for (Oscillator &osc : *oscillators) {
-                //     osc.setPulseWidth(0.01f + 0.98f * normalized);
-                // }
-                //  envelope->setRelease(0.01f * std::pow(300.0f, normalized));
+                // Release: 10 ms to 3 s, logarithmic.
+                synth->setRelease(0.01f * std::pow(300.0f, normalized));
                 break;
             }
         }
@@ -164,28 +132,7 @@ int audioCallback(void *outputBuffer, void *inputBuffer, unsigned int nBufferFra
     }
 
     for (unsigned int i = 0; i < nBufferFrames; i++) {
-        float sample = 0.0;
-
-        // Advance once per audio frame so every voice shares the same vibrato.
-        lfo->process();
-        const float pitchModulation = lfo->getTarget() == Pitch ? lfo->getValue() : 0.0f;
-
-        const float pwm = lfo->getTarget() == PWM ? lfo->getValue() : 0.0f;
-
-        for (std::size_t j = 0; j < oscillators->size(); ++j) {
-            (*oscillators)[j].setDetune(BASE_DETUNE[j] + pitchModulation);
-            (*oscillators)[j].setPulseWidth(0.5f + pwm);
-        }
-
-        for (Voice &voice : *voices) {
-
-            sample += voice.getSample(*oscillators, *envelope);
-        }
-
-        sample *= state->amplitude;
-
-        sample = filter->process(sample);
-        sample = std::clamp(sample, -1.0f, 1.0f);
+        const float sample = synth->getSample();
 
         output[2 * i] = sample;
         output[2 * i + 1] = sample;
@@ -197,9 +144,12 @@ void midiCallback(double deltatime, std::vector<unsigned char> *message, void *u
 
     auto *queue = static_cast<rigtorp::SPSCQueue<MidiEvent> *>(userData);
 
-    int status = (*message)[0];
-    int note = (*message)[1];
-    int velocity = (*message)[2];
+    if (message->size() < 3)
+        return;
+
+    const int status = (*message)[0] & 0xF0;
+    const int note = (*message)[1];
+    const int velocity = (*message)[2];
 
     std::cout << status << " " << note << " " << velocity << std::endl;
 
@@ -208,7 +158,7 @@ void midiCallback(double deltatime, std::vector<unsigned char> *message, void *u
 
         switch (status) {
         case 144:
-            event.type = MidiEventType::NoteOn;
+            event.type = velocity == 0 ? MidiEventType::NoteOff : MidiEventType::NoteOn;
             event.note = note;
             event.velocity = velocity;
             break;
@@ -240,38 +190,10 @@ int main(int, char **) {
     unsigned int sampleRate = SAMPLE_RATE;
     unsigned int bufferFrames = BUFFER_FRAMES;
 
-    Envelope envelope;
-    envelope.setRelease(0.3f);
-
-    std::array<Oscillator, 2> oscillators{};
-
-    for (Oscillator &oscillator : oscillators) {
-        oscillator.setLevel(0.2f);
-        oscillator.setWaveform(Pulse);
-    }
-    for (std::size_t i = 0; i < oscillators.size(); ++i) {
-        oscillators[i].setDetune(BASE_DETUNE[i]);
-    }
-
-    Filter filter(SAMPLE_RATE);
-    LFO lfo(SAMPLE_RATE);
-    lfo.setRate(5.0f);
-    lfo.setDepth(0.0f);
-    lfo.setWave(Sine);
-    lfo.setTarget(PWM);
-
-    std::array<Voice, VOICES> voices{};
+    Synthesizer synth(sampleRate);
 
     rigtorp::SPSCQueue<MidiEvent> midiQueue(100);
-
-    State state{};
-    state.midiQueue = &midiQueue;
-    state.oscillators = &oscillators;
-    state.envelope = &envelope;
-    state.voices = &voices;
-    state.amplitude = 0.5f;
-    state.filter = &filter;
-    state.lfo = &lfo;
+    State state{&midiQueue, &synth};
 
     if (audio.openStream(&parameters, NULL, RTAUDIO_FLOAT32, sampleRate, &bufferFrames,
                          &audioCallback, &state, NULL) != 0) {
